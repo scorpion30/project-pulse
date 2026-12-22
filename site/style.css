@@ -372,3 +372,24 @@ input[type=text],input[type=date],select,textarea{font:inherit;border:1px solid 
 .bfilter select{font:600 13px var(--f-body);padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);width:auto;max-width:230px}
 .bfilter select.on{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .colbody.flat{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr));align-items:start}
+
+/* my list (private follow-ups) */
+.fulist{max-width:860px}
+.fulist .composer>input{font-size:17px;width:100%}
+.furow{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.panel h2+.furow{border-top:0}
+.furow .futx{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+.furow .futx b{align-self:flex-start}
+.furow .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.furow.closed .futx b{font-weight:500;color:var(--muted)}
+.fust{font-size:13px;font-weight:700}.fust.yes{color:var(--teal)}.fust.no{color:var(--red)}
+/* reminder of unfinished tasks */
+.remind{position:fixed;inset:0;z-index:55;display:grid;place-items:center;padding:16px;background:rgba(20,27,43,.45)}
+.remind .rbox{background:var(--card);border:2px solid var(--red);border-radius:18px;padding:20px;max-width:480px;width:100%;max-height:85vh;display:flex;flex-direction:column;gap:10px;overflow-y:auto;box-shadow:var(--shadow)}
+.remind h2,.remind h3,.remind p{margin:0}
+.remind p{color:var(--muted)}
+.remind ul{list-style:none;margin:0;padding:0}
+.remind li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid var(--line)}
+.remind li b{min-width:0;overflow-wrap:anywhere}
+.remind li .tag{flex:none;max-width:55%;white-space:normal}
+.remind .acts{display:flex;gap:8px;flex-wrap:wrap}

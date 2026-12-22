@@ -6,7 +6,7 @@ const BLOCKERS=["MEP","Structure","Client","Project manager"];
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}};
 
 let TOKEN=store.get("pulse-token"), ME=null, TEAMS=[], TEAM=null, ROLE="team", PROJECTS=[], PEOPLE=[], INVITES=[];
-const S={tasks:[],updates:[],log:[],ms:[],cur:store.get("pulse-project"),tab:"main",open:null,filter:null};
+const S={tasks:[],updates:[],log:[],ms:[],fu:null,cur:store.get("pulse-project"),tab:"main",open:null,filter:null};
 let lastInvite=null, authMode="in", authErr="", LOGO="", EDIT=null, CONFIRM=null;
 
 /* ---------- api ---------- */
@@ -89,10 +89,10 @@ function myWarnings(uid){
   S.tasks.filter(k=>k.to===uid&&k.status!=="done"&&k.due).forEach(k=>{
     const d=daysTo(k.due),m=MS(k.ms),ml=m?daysTo(m.date):null;
     if(k.dueAt){const left=k.dueAt-Date.now(),ms2=m&&ml>=0?` ${m.name} is ${ml===0?"today":ml===1?"tomorrow":"in "+ml+" days"}.`:"";
-      if(left<0)out.push({c:"red",b:`“${k.title}” is ${durTxt(left)} late.`,t:`${ms2} Finish it, or tap “I'm stuck” so ${nm(k.by)} can help.`});
+      if(left<0)out.push({c:"red",b:`“${k.title}” is ${durTxt(left)} late.`,t:`${ms2} ${k.by===uid?"Finish it, or move the date.":`Finish it, or tap “I'm stuck” so ${nm(k.by)} can help.`}`});
       else if(left<24*H)out.push({c:"amber",b:`“${k.title}”: ${durTxt(left)} left (by ${shortWhen(k.dueAt)}).`,t:ms2||" Keep going!"});return}
     const msTxt=m&&ml>=0?` ${m.name} is ${ml===0?"today":ml===1?"tomorrow":"in "+ml+" days"}.`:"";
-    if(d<0)out.push({c:"red",b:`“${k.title}” is ${-d} day${d<-1?"s":""} late.`,t:`${msTxt} Finish it, or tap “I'm stuck” so ${nm(k.by)} can help.`});
+    if(d<0)out.push({c:"red",b:`“${k.title}” is ${-d} day${d<-1?"s":""} late.`,t:`${msTxt} ${k.by===uid?"Finish it, or move the date.":`Finish it, or tap “I'm stuck” so ${nm(k.by)} can help.`}`});
     else if(d<=1)out.push({c:"amber",b:`“${k.title}” is due ${d===0?"today":"tomorrow"}.`,t:msTxt||" Keep going!"});
     else if(m&&ml>=0&&ml<=3&&k.status==="new")out.push({c:"amber",b:`You haven't started “${k.title}”.`,t:msTxt});
   });
@@ -102,7 +102,7 @@ function mgrWarnings(){
   return upcoming().map(m=>({m,i:msInfo(m)})).filter(x=>x.i.risk&&x.i.left<=10).map(({m,i})=>({c:i.risk,b:`${m.name} is ${i.left===0?"today":"in "+i.left+" day"+(i.left>1?"s":"")} and only ${i.pct}% is ready.`,
     t:` ${i.late?i.late+" task"+(i.late>1?"s":"")+" late. ":""}${i.stuck?i.stuck+" stuck. ":""}${i.total-i.got} items left.`}));
 }
-const warnBox=ws=>ws.length?`<div class="warns">${ws.slice(0,4).map(w=>`<div class="warn ${w.c}" role="alert"><span class="ic">${w.c==="red"?"!":"⏱"}</span><div class="tx"><b>${esc(w.b)}</b>${esc(w.t)}</div></div>`).join("")}</div>`:"";
+const warnBox=ws=>ws.length?`<div class="warns">${ws.slice(0,4).map(w=>`<div class="warn ${w.c}" role="alert"><span class="ic">${w.c==="red"?"!":"⏱"}</span><div class="tx"><b>${esc(w.b)}</b>${esc(w.t)}</div></div>`).join("")}${ws.length>4?`<div class="hint">and ${ws.length-4} more</div>`:""}</div>`:"";
 
 function confetti(){
   if(matchMedia("(prefers-reduced-motion: reduce)").matches)return;
@@ -180,7 +180,34 @@ function notifyTasks(f){beep();const head=f.length>1?`${f.length} new tasks for 
   if(canNotify()&&Notification.permission==="granted"){try{const n=new Notification(head,{body,tag:"pulse-"+f[0].id,requireInteraction:true,icon:document.querySelector('link[rel="icon"]').href});n.onclick=()=>{window.focus();S.tab="main";render();n.close()}}catch(e){}}
   toast(head+": "+f[0].title)}
 function alertBanner(){if(!canNotify()||Notification.permission!=="default")return "";
-  return `<div class="alertban"><span>🔔 Get a pop-up and a sound when someone gives you a task, even when this tab is in the background.</span><button class="btn sm go" data-act="alerts">Turn on alerts</button></div>`}
+  return `<div class="alertban"><span>🔔 Get a pop-up and a sound when someone gives you a task or your time is running out, even when this tab is in the background.</span><button class="btn sm go" data-act="alerts">Turn on alerts</button></div>`}
+/* ---------- reminders: my tasks that are late or nearly out of time ---------- */
+/* "Almost out of time" is said once per task, "late" once a day until it is done. */
+function openTimers(){const today=dstr(Date.now());
+  return S.tasks.filter(k=>k.to===ME.id&&k.status!=="done").map(k=>{const late=isLate(k),soon=!late&&(k.dueAt?k.dueAt-Date.now()<24*H:!!k.due&&daysTo(k.due)===0);
+    return{k,late,key:[k.id,k.dueAt||k.due,late?"late"+today:"soon"].join(":"),show:late||soon,end:k.dueAt||(k.due?new Date(k.due+"T23:59").getTime():0)}}).filter(x=>x.show).sort((a,b)=>a.end-b.end)}
+function remind(){
+  if(!ME||!S.cur||document.querySelector(".celebrate,.remind"))return;
+  const ts=openTimers(),fs=fuDue(),today=dstr(Date.now()),store_="pulse-remind-"+ME.id;
+  let told=[];try{told=JSON.parse(store.get(store_)||"[]")}catch(e){}
+  const fresh=[...ts.map(x=>x.key),...fs.map(f=>["f"+f.id,f.due,today].join(":"))].filter(x=>!told.includes(x));
+  if(!fresh.length)return;
+  store.set(store_,JSON.stringify([...told,...fresh].slice(-300)));
+  const late=ts.filter(x=>x.late).length,head=ts.length?`${ts.length} task${ts.length>1?"s":""} not finished yet`:`${fs.length} thing${fs.length>1?"s":""} to follow up today`;
+  beep();
+  if(document.hidden&&canNotify()&&Notification.permission==="granted"){try{const n=new Notification(head,{body:[...ts.map(x=>`• ${x.k.title} · ${dueK(x.k).t}`),...fs.map(f=>"• "+f.text)].slice(0,6).join("\n"),tag:"pulse-remind",requireInteraction:true,icon:document.querySelector('link[rel="icon"]').href});n.onclick=()=>{window.focus();n.close()}}catch(e){}}
+  const el=document.createElement("div");el.className="remind";el.setAttribute("role","alertdialog");el.setAttribute("aria-label",head);
+  el.innerHTML=`<div class="rbox"><h2>⏰ ${head}</h2>${ts.length?`<p>${late?`${late} past the deadline.`:"Time is running out."} ${me().mgr?"Finish them, or move the date.":"Finish them, or tell your manager you're stuck."}</p>
+    <ul>${ts.map(x=>`<li><b dir="auto">${esc(x.k.title)}</b><span class="tag due ${dueK(x.k).c}">${dueK(x.k).t}</span></li>`).join("")}</ul>`:""}
+    ${fs.length?`${ts.length?`<h3>Also on your list</h3>`:""}<ul>${fs.map(f=>`<li><b dir="auto">${esc(f.text)}</b>${f.waitOn?`<span class="tag due">${esc(f.waitOn)}</span>`:""}</li>`).join("")}</ul>`:""}
+    <div class="acts"><button class="btn go" type="button" data-go="${ts.length?"main":"list"}">${ts.length?"Show my tasks":"Open my list"}</button><button class="btn quiet" type="button">OK, got it</button></div></div>`;
+  const close=()=>{el.remove();document.removeEventListener("keydown",onKey)},onKey=e=>{if(e.key==="Escape")close()};
+  document.addEventListener("keydown",onKey);
+  el.addEventListener("click",e=>{const go=e.target.dataset.go;if(e.target!==el&&e.target.tagName!=="BUTTON")return;close();if(!go)return;
+    S.tab=go;const mgr=go==="main"&&me().mgr;if(mgr){BF={who:"me",st:"all"};S.filter=null}render();
+    const b=mgr&&document.querySelector(".fullboard");if(b)b.scrollIntoView();else window.scrollTo(0,0)});
+  document.body.appendChild(el);el.querySelector("button").focus();
+}
 async function boot(){
   if(!TOKEN)return renderAuth();
   try{const j=await api("me");ME=j.user;TEAMS=j.teams}catch(e){if(TOKEN)document.getElementById("view").innerHTML=`<div class="auth"><div class="panel empty">${esc(e.message)}<button class="btn go" data-act="retry" style="justify-content:center;margin-top:10px">Try again</button></div></div>`;return}
@@ -195,8 +222,8 @@ async function reload(depth){
     const j=await api("load",{teamId:TEAM.id,projectId:S.cur});
     if(v!==WRITES_N||saving>0){if((depth||0)<3)return reload((depth||0)+1);return}
     PEOPLE=j.members;ROLE=j.role;LOGO=j.team.logo||"";TEAM.name=j.team.name||TEAM.name;PROJECTS=j.projects;INVITES=j.invites||[];S.cur=j.projectId;
-    S.tasks=j.tasks||[];S.updates=j.updates||[];S.ms=j.milestones||[];S.log=j.log||[];
-    store.set("pulse-team",TEAM.id);store.set("pulse-project",S.cur);render();checkWins();alertNew();
+    S.tasks=j.tasks||[];S.updates=j.updates||[];S.ms=j.milestones||[];S.log=j.log||[];S.fu=j.followUps||null;
+    store.set("pulse-team",TEAM.id);store.set("pulse-project",S.cur);render();checkWins();alertNew();remind();
   }catch(e){toast(e.message)}
 }
 function renderNoTeam(){
@@ -215,7 +242,7 @@ function renderTop(){
   document.getElementById("who").innerHTML=`<span class="saving" id="saving"></span><span class="mechip">${av(ME.id)}${esc(ME.name)}</span><button class="linkbtn" data-act="signout">Sign out</button>`;
   const un=S.updates.filter(u=>!u.seenBy.includes(ME.id)).length;
   const t=(k,l)=>`<button class="tab" data-act="tab" data-t="${k}" aria-pressed="${S.tab===k}">${l}</button>`;
-  document.getElementById("tabs").innerHTML=S.cur?t("main",m.mgr?"Control room":"My day")+t("schedule","Schedule")+t("updates",`Updates${un?` <span class="dotn">${un}</span>`:""}`)+t("history","Report")+t("people",m.mgr?"Team &amp; settings":"Settings")+`<span class="spacer"></span><button class="linkbtn" data-act="refresh">Refresh</button>`:t("people",m.mgr?"Team &amp; settings":"Settings");
+  document.getElementById("tabs").innerHTML=S.cur?t("main",m.mgr?"Control room":"My day")+t("schedule","Schedule")+t("updates",`Updates${un?` <span class="dotn">${un}</span>`:""}`)+(S.fu?t("list",`My list${fuDue().length?` <span class="dotn">${fuDue().length}</span>`:""}`):"")+t("history","Report")+t("people",m.mgr?"Team &amp; settings":"Settings")+`<span class="spacer"></span><button class="linkbtn" data-act="refresh">Refresh</button>`:t("people",m.mgr?"Team &amp; settings":"Settings");
   document.getElementById("aboutlist").innerHTML=allTags().map(x=>`<option value="${esc(x)}">`).join("");
 }
 
@@ -346,7 +373,7 @@ function teamBoard(match){
   const pick={new:k=>k.status==="new",doing:k=>k.status==="doing",stuck:k=>k.status==="stuck",done:k=>k.status==="done",late:isLate};
   const empty=`<div class="hint" style="padding:8px">Nothing here</div>`;
   const col=(st,title)=>{const list=order(st,t.filter(k=>pick[st](k)&&(st!=="done"||now-k.doneAt<7*DAY)));
-    return `<div class="col"><h3>${title}<span class="hint">${list.length}</span></h3><div class="colbody">${list.map(k=>miniCard(k,match(k))).join("")||empty}</div></div>`};
+    return `<div class="col"><h3>${title}<span class="hint">${list.length}</span></h3><div class="colbody" data-sk="${st}">${list.map(k=>miniCard(k,match(k))).join("")||empty}</div></div>`};
   const chip=(st,l)=>`<button class="chip" data-act="bfst" data-v="${st}" aria-pressed="${BF.st===st}">${l} <span class="cn">${st==="all"?t.length:t.filter(pick[st]).length}</span></button>`;
   const others=PEOPLE.filter(p=>p.id!==ME.id),other=BF.who!=="all"&&BF.who!=="me";
   const bar=`<div class="bfilter"><div class="chips">
@@ -355,8 +382,8 @@ function teamBoard(match){
       <select id="bfwho" class="${other?"on":""}" aria-label="Show one person's tasks"><option value="">Choose a person…</option>${others.map(p=>`<option value="${esc(p.id)}" ${BF.who===p.id?"selected":""}>${esc(p.name)} (${S.tasks.filter(k=>k.to===p.id&&k.status!=="done").length} open)</option>`).join("")}</select></div>
     <div class="chips">${chip("all","All")}${chip("new","Sent")}${chip("doing","Doing")}${chip("stuck","Stuck")}${chip("done","Done")}${chip("late","Late")}${BF.who!=="all"||BF.st!=="all"?`<button class="linkbtn" data-act="bfclear">Clear filter</button>`:""}</div></div>`;
   const sub=BF.who==="all"?"who is on what right now":BF.who==="me"?"your tasks":nm(BF.who)+"'s tasks";
-  const body=BF.st==="all"?`<div class="boardwrap"><div class="board">${col("new","Sent")}${col("doing","Doing")}${col("stuck","Stuck")}${col("done","Done this week")}</div></div>`
-    :`<div class="col"><div class="colbody flat">${order(BF.st,t.filter(pick[BF.st])).map(k=>miniCard(k,true)).join("")||empty}</div></div>`;
+  const body=BF.st==="all"?`<div class="boardwrap" data-sk="wrap"><div class="board">${col("new","Sent")}${col("doing","Doing")}${col("stuck","Stuck")}${col("done","Done this week")}</div></div>`
+    :`<div class="col"><div class="colbody flat" data-sk="flat">${order(BF.st,t.filter(pick[BF.st])).map(k=>miniCard(k,true)).join("")||empty}</div></div>`;
   return `<section class="fullboard"><h2>Team board <span class="hint" style="font-weight:500">· ${esc(sub)}</span></h2>${bar}${body}</section>`}
 function renderMgr(){
   if(!draft)draft=newDraft();
@@ -368,7 +395,7 @@ function renderMgr(){
   <h1>Hi ${esc(m.name)}. ${stuck.length+late.length?`${stuck.length+late.length} things need you.`:"Team is moving."}</h1>
   <p class="sub">Give out tasks in the box below: write the task, tap the person, send. It lands on their screen right away.</p>
   <div class="layout"><div class="stack">
-    ${alertBanner()}${warnBox(mgrWarnings())}
+    ${alertBanner()}${warnBox(myWarnings(m.id))}${warnBox(mgrWarnings())}
     <section class="composer">
       <div class="ctop"><span class="ctitle">${draft.mode==="task"?"Give out tasks":"Tell everyone"}</span><div class="seg"><button data-act="mode" data-v="task" aria-pressed="${draft.mode==="task"}">Task</button><button data-act="mode" data-v="update" aria-pressed="${draft.mode==="update"}">Update</button></div></div>
       <textarea id="ctext" rows="3" placeholder="${draft.mode==="task"?"Ahmed: revise the Tower 4 lobby ceiling by Friday\nSara: B2 parking markup tomorrow":"e.g. Client approved the new podium height"}" aria-label="Write it">${esc(draft.text)}</textarea>
@@ -386,7 +413,7 @@ function renderMgr(){
   <aside class="rail">
     <div class="panel"><h2>Next delivery</h2>${nextDelivery()}</div>
     ${trophyShelf()}
-    <details class="panel teamtoday" ${store.get("pulse-teamtoday")==="open"?"open":""}><summary><h2>Team today <span class="hint" style="font-weight:500">${team().length} people${t.filter(k=>k.status==="stuck").length?` · <span style="color:var(--red)">${t.filter(k=>k.status==="stuck").length} stuck</span>`:""}</span><span class="ttav">${team().slice(0,6).map(p=>av(p.id,1)).join("")}</span></h2></summary><div class="ttlist">
+    <details class="panel teamtoday" ${store.get("pulse-teamtoday")==="open"?"open":""}><summary><h2>Team today <span class="hint" style="font-weight:500">${team().length} people${t.filter(k=>k.status==="stuck").length?` · <span style="color:var(--red)">${t.filter(k=>k.status==="stuck").length} stuck</span>`:""}</span><span class="ttav">${team().slice(0,6).map(p=>av(p.id,1)).join("")}</span></h2></summary><div class="ttlist" data-sk="today">
       ${team().map(p=>{const mine=t.filter(k=>k.to===p.id&&k.status!=="done");const cur=mine.find(k=>k.status==="stuck")||mine.find(isLate)||mine.find(k=>k.status==="doing");
         return `<div class="upd">${av(p.id)}<div class="tx"><b>${esc(p.name)}</b> <span class="hint">· ${mine.length} open</span><div class="meta">${cur?(cur.status==="stuck"?`<span class="note">Stuck: ${esc(cur.title)}</span>`:isLate(cur)?`<span class="note">Late: ${esc(cur.title)}</span>`:`Working on: ${esc(cur.title)}`):"Free for a new task"}</div></div></div>`}).join("")||`<div class="hint">No team members yet. ${inviteLink}</div>`}</div></details>
     <div class="panel"><h2>Latest updates <button class="linkbtn" data-act="tab" data-t="updates" style="margin-left:auto">See all</button></h2>
@@ -410,14 +437,14 @@ function taskEditor(k){
 }
 const editLink=(kind,id,extra)=>`<button class="linkbtn edl" data-act="edit" data-kind="${kind}" data-id="${id}" ${extra||""} title="Edit">✎ Edit</button>`;
 function miniCard(k,on){
-  if(isEd("task",k.id))return `<div class="mini">${taskEditor(k)}</div>`;
+  if(isEd("task",k.id))return `<div class="mini" data-k="${k.id}">${taskEditor(k)}</div>`;
   const m=me(),d=dueK(k);let a="";
   if(k.status==="stuck"&&m.mgr)a=`<button class="btn sm" data-act="nudge" data-id="${k.id}" data-to="${esc(k.stuckOn)}">Chase ${esc(k.stuckOn)}</button>`;
   if(k.status==="new"&&!k.seenAt&&k.to!==ME.id&&m.mgr)a=`<button class="btn sm" data-act="nudge" data-id="${k.id}" data-to="${esc(nm(k.to))}">Nudge ${esc(nm(k.to))}</button>`;
   if(k.to===ME.id&&k.status==="new")a=`<button class="btn sm go" data-act="got" data-id="${k.id}">Got it</button>`;
   if(k.to===ME.id&&(k.status==="doing"||k.status==="stuck"))a=`<button class="btn sm teal" data-act="done" data-id="${k.id}" data-w="now">Mark done</button>`;
   if(k.status==="done"&&k.to!==ME.id&&m.mgr)a=k.kudos.includes(m.id)?`<span class="kudo">👏 Sent</span>`:`<button class="btn sm go" data-act="kudos" data-id="${k.id}">👏 Kudos</button><button class="btn sm quiet" data-act="reopen" data-id="${k.id}">Reopen</button>`;
-  return `<div class="mini ${on?"":"dim"}">
+  return `<div class="mini ${on?"":"dim"}" data-k="${k.id}">
     <div class="row">${av(k.to,1)}<b style="color:var(--ink)">${esc(nm(k.to))}</b><span style="margin-left:auto">${aboutTag(k.about)}</span></div>
     <div class="t">${esc(k.title)}</div>
     <div class="row">${k.status==="done"?`<span class="donewhen">Done ${ago(k.doneAt)}</span>`:`<span class="tag due ${d.c}">${d.t}</span>`}
@@ -540,6 +567,37 @@ function renderUpdates(){
     <div><b>Managers</b> post news and decisions here and type what it's about, anything at all.</div>
     <div><b>Everyone</b> sees them and taps “Seen”, so managers know who read it.</div>
     <div><b>Pinned</b> rules stay on top. Nothing gets deleted, so you can always go back.</div></div></div></aside></div>`;
+}
+
+/* ---------- my list: private follow-ups, only ever sent to their owner ---------- */
+const newFu=()=>({kind:"ask",text:"",waitOn:"",due:""});
+let fuForm=newFu();
+const FU_ST={yes:["✓ Approved","yes"],no:["✗ Rejected","no"],done:["✓ Done","yes"]};
+const fuDue=()=>(S.fu||[]).filter(f=>f.status==="open"&&f.due&&daysTo(f.due)<=0);
+function fuRow(f){
+  if(isEd("fu",f.id))return `<div class="editbox"><label>What<input id="ef-text" dir="auto" value="${esc(f.text)}"></label>
+    <div class="erow"><label>Type<select id="ef-kind"><option value="ask" ${f.kind==="ask"?"selected":""}>Waiting for an answer</option><option value="todo" ${f.kind==="todo"?"selected":""}>To do</option></select></label>
+      <label>Who with<input id="ef-wait" dir="auto" value="${esc(f.waitOn)}"></label><label>Remind me on<input type="date" id="ef-due" value="${esc(f.due)}"></label></div>
+    <div class="acts"><button class="btn sm go" data-act="fusave" data-f="${f.id}">Save</button><button class="btn sm quiet" data-act="canceledit">Cancel</button><span class="spacer"></span>${delBtn("delfu","f"+f.id,`data-f="${f.id}"`)}</div></div>`;
+  const open=f.status==="open",d=f.due?daysTo(f.due):null,b=(st,l,c)=>`<button class="btn sm ${c||""}" data-act="fuset" data-f="${f.id}" data-v="${st}">${l}</button>`;
+  return `<div class="furow ${open?"":"closed"}"><div class="futx"><b dir="auto">${esc(f.text)}</b><div class="tags">
+      ${open?"":`<span class="fust ${FU_ST[f.status][1]}">${FU_ST[f.status][0]}</span><span class="hint">${ago(f.doneAt)}</span>`}
+      ${f.waitOn?`<span class="tag due">With ${esc(f.waitOn)}</span>`:""}
+      ${open&&f.due?`<span class="tag due ${d<0?"late":d===0?"today":""}">${d<0?`Follow up now, was ${dayWord(new Date(f.due+"T12:00").getTime())}`:d===0?"Follow up today":"Follow up "+dayWord(new Date(f.due+"T12:00").getTime())}</span>`:""}
+      ${open?`<span class="hint">added ${ago(f.at)}</span>`:""}</div></div>
+    <div class="acts">${open?(f.kind==="ask"?b("yes","✓ Approved","teal")+b("no","✗ Rejected"):b("done","Done","teal")):b("open","Reopen","quiet")}${editLink("fu",f.id)}</div></div>`;
+}
+function renderList(){
+  const by=(a,b)=>(a.due||"9").localeCompare(b.due||"9")||b.at-a.at,open=S.fu.filter(f=>f.status==="open").sort(by);
+  const ask=open.filter(f=>f.kind==="ask"),todo=open.filter(f=>f.kind!=="ask"),closed=S.fu.filter(f=>f.status!=="open").sort((a,b)=>b.doneAt-a.doneAt);
+  const box=(title,l,none)=>`<div class="panel"><h2>${title} <span class="n">${l.length}</span></h2>${l.map(fuRow).join("")||`<div class="hint">${none}</div>`}</div>`,isAsk=fuForm.kind==="ask";
+  return `<h1>My list</h1><p class="sub">🔒 Private. Your team doesn't see this list, and it never shows in the report.</p>
+  <div class="stack fulist"><section class="composer">
+      <div class="seg"><button data-act="fukind" data-v="ask" aria-pressed="${isAsk}">Waiting for an answer</button><button data-act="fukind" data-v="todo" aria-pressed="${!isAsk}">To do</button></div>
+      <input type="text" id="futext" dir="auto" maxlength="300" placeholder="${isAsk?"e.g. Is removing the ramp approved?":"e.g. Check the stair widths before the submission"}" value="${esc(fuForm.text)}" aria-label="What to follow up">
+      <div class="crow"><input type="text" class="aboutin" id="fuwait" dir="auto" maxlength="80" placeholder="${isAsk?"Waiting on who? (optional)":"With who? (optional)"}" value="${esc(fuForm.waitOn)}" aria-label="With who"><span class="hint">Remind me on</span><input type="date" id="fudue" value="${esc(fuForm.due)}" aria-label="Remind me on"><button class="btn go" data-act="fuadd" style="margin-left:auto">Add</button></div></section>
+    ${box("Waiting for an answer",ask,"You're not waiting on anyone.")}${box("To do",todo,"Nothing to do here.")}
+    ${closed.length?box("Closed",closed.slice(0,30),""):""}</div>`;
 }
 
 /* ---------- report ---------- */
@@ -717,17 +775,35 @@ function renderNewProject(){
 }
 
 /* ---------- render ---------- */
+/* Every refresh redraws the page, so remember where each list was scrolled to and put it back.
+   Lists of cards are held by the first visible card, so a task arriving above does not push the one being read. */
+let VIEW_SIG="";
+const viewSig=()=>[TEAM&&TEAM.id,S.cur,S.tab,BF.who,BF.st].join("|");
+function keepScroll(){
+  const pos={};
+  document.querySelectorAll("#view [data-sk]").forEach(el=>{if(!el.scrollTop&&!el.scrollLeft)return;
+    const top=el.getBoundingClientRect().top,c=[...el.querySelectorAll("[data-k]")].find(x=>x.getBoundingClientRect().bottom>top);
+    pos[el.dataset.sk]={y:el.scrollTop,x:el.scrollLeft,k:c&&c.dataset.k,off:c?c.getBoundingClientRect().top-top:0}});
+  const win=window.scrollY;
+  return()=>{
+    document.querySelectorAll("#view [data-sk]").forEach(el=>{const o=pos[el.dataset.sk];if(!o)return;el.scrollLeft=o.x;el.scrollTop=o.y;
+      const c=o.y&&o.k&&[...el.querySelectorAll("[data-k]")].find(x=>x.dataset.k===o.k);
+      if(c)el.scrollTop+=c.getBoundingClientRect().top-el.getBoundingClientRect().top-o.off});
+    if(window.scrollY!==win)window.scrollTo(0,win)};
+}
 function render(){
   if(!ME)return;
   const m=me();
-  if(S.tab==="newproj"&&!m.mgr)S.tab="main";
+  if((S.tab==="newproj"&&!m.mgr)||(S.tab==="list"&&!S.fu))S.tab="main";
   renderTop();
   let html;
   if(S.tab==="people")html=renderPeople();
   else if(S.tab==="newproj"||(!S.cur&&m.mgr))html=renderNewProject();
   else if(!S.cur)html=`<div class="panel empty" style="margin-top:20px">No projects yet. Your manager will add one soon.</div>`;
-  else html=({history:renderHistory,updates:renderUpdates,schedule:renderSchedule}[S.tab]||(m.mgr?renderMgr:renderTeam))();
+  else html=({history:renderHistory,updates:renderUpdates,list:renderList,schedule:renderSchedule}[S.tab]||(m.mgr?renderMgr:renderTeam))();
+  const sig=viewSig(),back=sig===VIEW_SIG?keepScroll():null;VIEW_SIG=sig;
   document.getElementById("view").innerHTML=html;
+  if(back)back();
 }
 
 /* ---------- actions ---------- */
@@ -836,6 +912,15 @@ document.addEventListener("click",async e=>{
     case"newrole":newRole=b.dataset.v;break;
     case"invite":{try{const j=await send("createInvite",{teamId:TEAM.id,role:newRole});lastInvite={code:j.code,role:newRole};INVITES.push({code:j.code,role:newRole})}catch(err){return}break}
     case"copylink":navigator.clipboard.writeText(b.dataset.v).then(()=>toast("Link copied. Send it to them"),()=>toast("Copy the code instead: "+lastInvite.code));return;
+    case"fukind":fuForm.kind=b.dataset.v;break;
+    case"fuadd":{const text=fuForm.text.trim();if(!text){toast("Type what you want to follow up");document.getElementById("futext").focus();return}
+      b.disabled=true;try{const j=await send("saveFollowUp",{projectId:S.cur,kind:fuForm.kind,text,waitOn:fuForm.waitOn.trim(),due:fuForm.due},"Added to your list");S.fu.push(j.followUp);fuForm=Object.assign(newFu(),{kind:fuForm.kind})}catch(err){b.disabled=false;return}
+      render();document.getElementById("futext")?.focus();return}
+    case"fuset":case"fusave":{const f=S.fu.find(x=>x.id===b.dataset.f),v=id=>document.getElementById(id).value.trim();
+      const ch=a==="fuset"?{status:b.dataset.v}:{text:v("ef-text"),kind:v("ef-kind"),waitOn:v("ef-wait"),due:v("ef-due")};
+      if(ch.text===""){toast("Type what you want to follow up");return}
+      try{const j=await send("saveFollowUp",Object.assign({projectId:S.cur,id:f.id},ch),"Saved");S.fu=S.fu.map(x=>x.id===f.id?j.followUp:x);if(a==="fusave")EDIT=null}catch(err){return}break}
+    case"delfu":{const id=b.dataset.f;if(!confirmOr("f"+id))return;try{await send("deleteFollowUp",{id},"Removed from your list");S.fu=S.fu.filter(x=>x.id!==id);EDIT=null}catch(err){return}break}
     case"uf":uf.about=b.dataset.v;break;
     case"upost":{const text=udraft.text.trim();if(!text){toast("Write the update first");return}
       try{const j=await send("postUpdate",{projectId:S.cur,text,about:udraft.about.trim()},"Posted. Everyone on the team can see it");S.updates.push(j.update);udraft={text:"",about:""};uf={q:"",about:"all"}}catch(err){return}break}
@@ -868,6 +953,9 @@ document.addEventListener("click",async e=>{
 document.addEventListener("input",e=>{
   const id=e.target.id;
   if(id==="usearch"){uf.q=e.target.value;document.getElementById("ulist").innerHTML=updList();return}
+  if(id==="futext"){fuForm.text=e.target.value;return}
+  if(id==="fuwait"){fuForm.waitOn=e.target.value;return}
+  if(id==="fudue"){fuForm.due=e.target.value;return}
   if(id==="utext"){udraft.text=e.target.value;return}
   if(id==="uabout"){udraft.about=e.target.value;return}
   if(id==="cuabout"){draft.about=e.target.value;return}
@@ -901,6 +989,7 @@ document.addEventListener("change",e=>{
 document.addEventListener("keydown",e=>{
   const id=e.target.id;
   if(id==="ctext"&&e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.getElementById("postbtn").click()}
+  if((id==="futext"||id==="fuwait")&&e.key==="Enter"&&!e.isComposing){e.preventDefault();document.querySelector('[data-act="fuadd"]').click()}
   if(id==="utext"&&e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.querySelector('[data-act="upost"]').click()}
   if(id&&id.startsWith("ni-")&&e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.querySelector(`[data-act="additems"][data-ms="${id.slice(3)}"]`).click()}
 });

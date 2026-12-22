@@ -14,7 +14,8 @@ const SCHEMA = {
   Tasks:      ['id','projectId','title','to','by','at','due','about','ms','deliv','status','seenAt','stuckOn','stuckNote','doneAt','kudos','dueAt','startedAt'],
   Updates:    ['id','projectId','by','at','about','text','pinned','seenBy'],
   Milestones: ['id','projectId','name','date','items'],
-  Log:        ['at','projectId','who','txt']
+  Log:        ['at','projectId','who','txt'],
+  FollowUps:  ['id','userId','projectId','text','kind','waitOn','due','status','at','doneAt']
 };
 const DATE_FIELDS = {due:1, date:1};
 const COLORS = ['#e0478a','#0f9d8c','#f08a1c','#6b4fd8','#2f6fe0','#c2410c','#0e7490','#be123c','#15803d','#a16207'];
@@ -43,7 +44,8 @@ let ss_ = null;
 function db_() { return ss_ || (ss_ = SpreadsheetApp.openById(SHEET_ID)); }
 function sheet_(name) { return db_().getSheetByName(name); }
 function rows_(name) {
-  const sh = sheet_(name), last = sh.getLastRow();
+  const sh = sheet_(name); if (!sh) return []; // added in a later version, made on first use
+  const last = sh.getLastRow();
   if (last < 2) return [];
   const h = SCHEMA[name], v = sh.getRange(2, 1, last - 1, h.length).getValues(), tz = Session.getScriptTimeZone();
   return v.map((r, i) => {
@@ -63,6 +65,7 @@ function cell_(v) {
 }
 function insert_(name, obj) {
   const h = SCHEMA[name], sh = sheet_(name), row = sh.getLastRow() + 1;
+  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 500);
   sh.getRange(row, 1, 1, h.length).setNumberFormat('@').setValues([h.map(k => cell_(obj[k]))]);
   return obj;
 }
@@ -76,6 +79,12 @@ function id_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 10); }
 function now_() { return Date.now(); }
 function dueAt_(v) { const n = Number(v); return n > 1e12 && n < 1e13 ? Math.round(n) : ''; }
 function headers_(name) { const sh = sheet_(name), h = SCHEMA[name]; if (sh.getLastColumn() < h.length) sh.getRange(1, 1, 1, h.length).setValues([h]).setFontWeight('bold').setBackground('#141b2b').setFontColor('#ffffff'); }
+function ensureSheet_(name) {
+  if (sheet_(name)) return;
+  const h = SCHEMA[name], sh = db_().insertSheet(name);
+  sh.getRange(1, 1, 1, h.length).setValues([h]).setFontWeight('bold').setBackground('#141b2b').setFontColor('#ffffff');
+  sh.setFrozenRows(1);
+}
 function num_(v) { return v === '' || v === null || v === undefined ? null : Number(v); }
 function list_(v) { return String(v || '').split(',').map(s => s.trim()).filter(Boolean); }
 
@@ -123,6 +132,10 @@ function taskOut_(t) {
 }
 function updOut_(u) { return {id: u.id, by: u.by, at: num_(u.at), about: u.about || '', text: u.text, pinned: String(u.pinned) === 'true', seenBy: list_(u.seenBy)}; }
 function msOut_(m) { let items = []; try { items = JSON.parse(m.items || '[]'); } catch (e) {} return {id: m.id, name: m.name, date: m.date, items}; }
+
+function fuOut_(f) { return {id: f.id, text: f.text, kind: f.kind, waitOn: f.waitOn || '', due: f.due || '', status: f.status, at: num_(f.at), doneAt: num_(f.doneAt)}; }
+/* Follow-ups are private: every read and write goes through the owner check, and nothing is written to the Log. */
+function myFollowUp_(user, id) { const f = rows_('FollowUps').find(x => x.id === id && x.userId === user.id); if (!f) throw new Error('Not found on your list'); return f; }
 
 /* ---------- actions ---------- */
 const ACTIONS = {
@@ -189,6 +202,7 @@ const ACTIONS = {
       out.updates = rows_('Updates').filter(u => u.projectId === pid).map(updOut_);
       out.milestones = rows_('Milestones').filter(m => m.projectId === pid).map(msOut_);
       out.log = rows_('Log').filter(l => l.projectId === pid).slice(-400).map(l => ({at: num_(l.at), who: l.who, txt: l.txt}));
+      out.followUps = rows_('FollowUps').filter(f => f.projectId === pid && f.userId === user.id).map(fuOut_);
     }
     return out;
   },
@@ -340,6 +354,19 @@ const ACTIONS = {
     remove_('Milestones', m); log_(m.projectId, user.id, 'removed the delivery ' + m.name + ' (' + m.date + ')');
     return {};
   },
+  saveFollowUp(b, user) {
+    project_(user, b.projectId); ensureSheet_('FollowUps');
+    const f = b.id ? myFollowUp_(user, b.id) : {id: id_(), userId: user.id, projectId: b.projectId, text: '', kind: 'todo', waitOn: '', due: '', status: 'open', at: now_(), doneAt: ''};
+    if (b.text !== undefined) f.text = clean_(b.text, 300);
+    if (!f.text) throw new Error('Type what you want to follow up');
+    if (b.kind !== undefined) f.kind = b.kind === 'ask' ? 'ask' : 'todo';
+    if (b.waitOn !== undefined) f.waitOn = clean_(b.waitOn, 80);
+    if (b.due !== undefined) f.due = /^\d{4}-\d{2}-\d{2}$/.test(b.due) ? b.due : '';
+    if (['open', 'yes', 'no', 'done'].includes(b.status) && b.status !== f.status) { f.status = b.status; f.doneAt = b.status === 'open' ? '' : now_(); }
+    if (b.id) save_('FollowUps', f); else insert_('FollowUps', f);
+    return {followUp: fuOut_(f)};
+  },
+  deleteFollowUp(b, user) { remove_('FollowUps', myFollowUp_(user, b.id)); return {}; },
   report(b, user) {
     const me = member_(user.id, b.teamId);
     const projects = rows_('Projects').filter(p => p.teamId === b.teamId);
@@ -355,7 +382,7 @@ const ACTIONS = {
   }
 };
 const PUBLIC = {signup: 1, login: 1};
-const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1};
+const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1, saveFollowUp:1, deleteFollowUp:1};
 
 /* ---------- web entry points ---------- */
 function doPost(e) {
