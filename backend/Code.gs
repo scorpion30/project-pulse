@@ -21,7 +21,7 @@ const SCHEMA = {
 const DATE_FIELDS = {due:1, date:1};
 const COLORS = ['#e0478a','#0f9d8c','#f08a1c','#6b4fd8','#2f6fe0','#c2410c','#0e7490','#be123c','#15803d','#a16207'];
 const SESSION_DAYS = 30;
-const RESET_MINUTES = 60, RESET_TRIES = 5;
+const RESET_MINUTES = 60, RESET_TRIES = 5, RESET_MAILS = 3; // RESET_MAILS = emailed codes per address per hour
 
 /* ---------- setup (run once from the editor) ---------- */
 function setup() {
@@ -212,13 +212,29 @@ const ACTIONS = {
     if (!canReset_(user.id, b.userId)) throw new Error('This person is also on a team you do not manage, so you cannot reset their password');
     return {code: newResetCode_(b.userId, user.id), minutes: RESET_MINUTES};
   },
+  /* Forgot password: mail a code to the address on the account. Same answer whether or not the account exists. */
+  requestReset(b) {
+    const email = clean_(b.email, 120).toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Type your email first');
+    const cache = CacheService.getScriptCache(), key = 'reset:' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, email, Utilities.Charset.UTF_8));
+    const sent = Number(cache.get(key) || 0);
+    if (sent >= RESET_MAILS) throw new Error('Too many codes asked for this email. Use the last one we sent, or try again in an hour');
+    if (MailApp.getRemainingDailyQuota() < 1) throw new Error('No more emails can go out today. Ask a manager on your team for a code');
+    cache.put(key, String(sent + 1), 3600);
+    const u = rows_('Users').find(x => x.email === email);
+    if (u) {
+      try { mailResetCode_(u.email, newResetCode_(u.id, 'email')); }
+      catch (e) { dropResets_(u.id); console.log('reset mail failed: ' + e); throw new Error('The email could not be sent. Ask a manager on your team for a code'); }
+    }
+    return {minutes: RESET_MINUTES};
+  },
   resetPassword(b) {
     const pw = goodPw_(b.newPassword), email = clean_(b.email, 120).toLowerCase(), code = String(b.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
     const u = rows_('Users').find(x => x.email === email), r = u && rows_('Resets').find(x => x.userId === u.id);
     const h = hash_(code, r ? r.salt : 'none'); // same work and same message whether or not the email exists
     let good = !!r && Number(r.expiresAt) > now_() && Number(r.tries) < RESET_TRIES && sameHash_(r.codeHash, h);
     if (r && !good) { r.tries = Number(r.tries) + 1; if (r.tries >= RESET_TRIES || Number(r.expiresAt) <= now_()) remove_('Resets', r); else save_('Resets', r); }
-    if (good && r.createdBy !== 'editor' && !canReset_(r.createdBy, u.id)) { remove_('Resets', r); good = false; }
+    if (good && r.createdBy !== 'editor' && r.createdBy !== 'email' && !canReset_(r.createdBy, u.id)) { remove_('Resets', r); good = false; }
     if (!good) { Utilities.sleep(800); throw new Error('That email or code is not right, or the code has expired. Ask for a new code'); }
     setPassword_(u.id, pw);
     return {token: newSession_(u.id)};
@@ -437,8 +453,8 @@ const ACTIONS = {
     return {log, tasks, updates, milestones, projects: projects.filter(p => ids.includes(p.id)).map(p => ({id: p.id, name: p.name}))};
   }
 };
-const PUBLIC = {signup: 1, login: 1, resetPassword: 1};
-const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1, saveFollowUp:1, deleteFollowUp:1, changePassword:1, createResetCode:1, resetPassword:1};
+const PUBLIC = {signup: 1, login: 1, resetPassword: 1, requestReset: 1};
+const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1, saveFollowUp:1, deleteFollowUp:1, changePassword:1, createResetCode:1, resetPassword:1, requestReset:1};
 
 /* ---------- web entry points ---------- */
 function doPost(e) {
@@ -461,6 +477,19 @@ function doGet() {
   return ContentService.createTextOutput(JSON.stringify({ok: true, app: 'Project Pulse API'})).setMimeType(ContentService.MimeType.JSON);
 }
 
+/* ---------- emailed reset code ----------
+ * Needs the owner to run authorizeMail once in the editor and press Allow. The mail holds no text typed by a user. */
+const SITE_URL = 'https://scorpion30.github.io/project-pulse/';
+function mailResetCode_(to, code) {
+  MailApp.sendEmail({to: to, name: 'Project Pulse', subject: 'Your Project Pulse password code',
+    body: 'Your code: ' + code + '\n\nOpen ' + SITE_URL + ' and tap "Forgot password?", then type this code and a new password.\nIt works once, for one hour.\n\nIf you did not ask for this, ignore this email. Your password has not changed.',
+    htmlBody: '<div style="font-family:Arial,sans-serif;max-width:480px;color:#141b2b"><h2 style="margin:0 0 12px">Set a new password</h2><p>Type this code on the “Forgot password?” page:</p>' +
+      '<p style="font-size:26px;font-weight:bold;letter-spacing:3px;background:#f3f4f6;padding:14px 18px;border-radius:10px;text-align:center">' + code + '</p>' +
+      '<p>It works once, for one hour. <a href="' + SITE_URL + '">Open Project Pulse</a></p>' +
+      '<p style="font-size:12px;color:#6b7280">If you did not ask for this, ignore this email. Your password has not changed.</p></div>'});
+}
+function authorizeMail() { console.log('Ready. Emails left today: ' + MailApp.getRemainingDailyQuota()); }
+
 /* ---------- reset code from the editor, for a manager who is locked out ----------
  * Not reachable from doPost. In the Apps Script editor: type the email below, choose this function, Run,
  * read the code in the execution log, then clear the email again. Never commit an email here. */
@@ -473,7 +502,6 @@ function makeResetCodeFromEditor() {
 }
 
 /* ---------- email alert when someone gets a task ---------- */
-const SITE_URL = 'https://scorpion30.github.io/project-pulse/';
 function esc_(v) { return String(v == null ? '' : v).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
 function mailTasks_(by, project, tasks) {
   try {
@@ -496,4 +524,3 @@ function mailTasks_(by, project, tasks) {
     });
   } catch (e) { console.log('mail failed: ' + e); }
 }
-function authorizeMail() { return 'Mail quota left today: ' + MailApp.getRemainingDailyQuota(); }

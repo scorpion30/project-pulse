@@ -21,7 +21,7 @@ async function api(action,body,tries){
     if(safe&&tries>1)return api(action,body,tries-1);
     throw new Error("Can't reach the server. Check your internet and try again.");
   }
-  if(!j.ok){if(/sign in/i.test(j.error||"")&&!/^(login|signup|resetPassword)$/.test(action)&&used===TOKEN)signOut(true);throw new Error(j.error||"Something went wrong")}
+  if(!j.ok){if(/sign in/i.test(j.error||"")&&!/^(login|signup|resetPassword|requestReset)$/.test(action)&&used===TOKEN)signOut(true);throw new Error(j.error||"Something went wrong")}
   return j;
 }
 let saving=0, WRITES_N=0;
@@ -157,13 +157,15 @@ function renderAuth(){
     </form>
     <p class="hint" style="text-align:center">Each team only ever sees its own projects.</p></div>`;
 }
-let authEmail="", authCode="";
+let authEmail="", authCode="", codeSent="";
 function renderReset(){
   document.getElementById("view").innerHTML=`<div class="auth">
     <h1 style="text-align:center">Set a new password</h1>
     <form class="panel" id="authform">
-      <div class="hint">Ask a manager on your team for a reset code: Team &amp; settings, then “Reset password” next to your name. The code works once, for one hour.</div>
+      <div class="hint">Type your email and we send you a code. It works once, for one hour.</div>
       <label>Email<input id="a-email" type="email" autocomplete="username" value="${esc(authEmail)}" required></label>
+      <button class="btn" type="button" data-act="mailcode" style="justify-content:center">${codeSent?"Send another code":"Email me a code"}</button>
+      ${codeSent?`<div class="hint" role="status">If ${esc(codeSent)} has an account, a code is on its way. Look in Spam too. No email? Ask a manager on your team: Team &amp; settings, then “Reset password” next to your name.</div>`:""}
       <label>Reset code<input id="a-code" autocomplete="one-time-code" value="${esc(authCode)}" placeholder="e.g. K7M2QX9PWA" style="text-transform:uppercase" required></label>
       <label>New password (8 characters or more)<input id="a-pass" type="password" autocomplete="new-password" minlength="8" required></label>
       <label>New password again<input id="a-pass2" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -180,7 +182,7 @@ async function doAuth(){
     const j=authMode==="reset"?await api("resetPassword",{email:authEmail,code:authCode,newPassword:v("a-pass")})
       :authMode==="in"?await api("login",{email:v("a-email"),password:v("a-pass")})
       :await api("signup",{name:v("a-name"),email:v("a-email"),password:v("a-pass"),invite:v("a-invite").trim(),teamName:v("a-invite").trim()?"":v("a-team")});
-    TOKEN=j.token;store.set("pulse-token",TOKEN);authErr="";authCode="";history.replaceState(null,"",location.pathname);await boot();
+    TOKEN=j.token;store.set("pulse-token",TOKEN);authErr="";authCode="";codeSent="";history.replaceState(null,"",location.pathname);await boot();
   }catch(e){authErr=e.message;renderAuth()}
 }
 function signOut(silent){if(TOKEN&&!silent)api("logout").catch(()=>{});if(!silent||store.get("pulse-token")===TOKEN)store.set("pulse-token",null);TOKEN=null;ME=null;lastReset=null;lastInvite=null;authMode="in";if(!silent)toast("Signed out");renderAuth()}
@@ -897,6 +899,9 @@ document.addEventListener("click",async e=>{
       try{await ({pdf:exportPDF,docx:exportDOCX,xlsx:exportXLSX}[f])(M);toast("Report downloaded")}catch(err){console.error(err);toast(err.message||"Could not make the file")}
       b.disabled=false;b.textContent=label;return}
     case"authmode":authEmail=(document.getElementById("a-email")||{}).value||authEmail;authMode=b.dataset.v;authErr="";renderAuth();return;
+    case"mailcode":{const el=document.getElementById("a-email");if(!el.reportValidity())return;authEmail=el.value.trim();authCode="";b.disabled=true;b.textContent="Sending…";
+      try{await api("requestReset",{email:authEmail});codeSent=authEmail;authErr=""}catch(err){authErr=err.message}
+      if(authMode==="reset"&&!TOKEN){renderAuth();if(!authErr)document.getElementById("a-code")?.focus()}return}
     case"signout":signOut();return;
     case"alerts":{try{const r=await Notification.requestPermission();toast(r==="granted"?"Alerts are on. You will get a pop-up for new tasks":"Alerts are off. You can turn them on from the lock icon next to the address")}catch(e){}break}
     case"retry":document.getElementById("view").innerHTML=`<div class="loading">Loading…</div>`;boot();return;
