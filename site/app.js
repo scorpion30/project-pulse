@@ -7,11 +7,11 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 
 let TOKEN=store.get("pulse-token"), ME=null, TEAMS=[], TEAM=null, ROLE="team", PROJECTS=[], PEOPLE=[], INVITES=[];
 const S={tasks:[],updates:[],log:[],ms:[],fu:null,cur:store.get("pulse-project"),tab:"main",open:null,filter:null};
-let lastInvite=null, authMode="in", authErr="", LOGO="", EDIT=null, CONFIRM=null;
+let lastInvite=null, lastReset=null, authMode="in", authErr="", LOGO="", EDIT=null, CONFIRM=null;
 
 /* ---------- api ---------- */
 async function api(action,body,tries){
-  tries=tries==null?2:tries;let j;
+  tries=tries==null?2:tries;let j;const used=TOKEN;
   try{
     const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),30000);
     const r=await fetch(window.PULSE_API,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(Object.assign({action,token:TOKEN},body||{})),signal:ctl.signal});
@@ -21,7 +21,7 @@ async function api(action,body,tries){
     if(safe&&tries>1)return api(action,body,tries-1);
     throw new Error("Can't reach the server. Check your internet and try again.");
   }
-  if(!j.ok){if(/sign in/i.test(j.error||"")&&action!=="login"&&action!=="signup")signOut(true);throw new Error(j.error||"Something went wrong")}
+  if(!j.ok){if(/sign in/i.test(j.error||"")&&!/^(login|signup|resetPassword)$/.test(action)&&used===TOKEN)signOut(true);throw new Error(j.error||"Something went wrong")}
   return j;
 }
 let saving=0, WRITES_N=0;
@@ -140,30 +140,50 @@ function renderAuth(){
   if(inv&&authMode==="in"&&!renderAuth.seen){authMode="up";renderAuth.seen=1}
   document.getElementById("tabs").innerHTML="";document.getElementById("who").innerHTML="";
   ["teamsel","projsel"].forEach(i=>document.getElementById(i).hidden=true);
+  if(authMode==="reset"){renderReset();return}
   document.getElementById("view").innerHTML=`<div class="auth">
     <h1 style="text-align:center">${authMode==="in"?"Welcome back":"Join your team"}</h1>
     <form class="panel" id="authform">
       <div class="seg" style="align-self:center"><button type="button" data-act="authmode" data-v="in" aria-pressed="${authMode==="in"}">Sign in</button><button type="button" data-act="authmode" data-v="up" aria-pressed="${authMode==="up"}">Create account</button></div>
       ${authMode==="up"?`<label>Your name<input id="a-name" autocomplete="name" required></label>`:""}
-      <label>Email<input id="a-email" type="email" autocomplete="email" required></label>
+      <label>Email<input id="a-email" type="email" autocomplete="email" value="${esc(authEmail)}" required></label>
       <label>Password<input id="a-pass" type="password" autocomplete="${authMode==="in"?"current-password":"new-password"}" minlength="${authMode==="up"?8:1}" required></label>
       ${authMode==="up"?`<label>Invite code from your manager<input id="a-invite" value="${esc(inv)}" placeholder="e.g. K7M2QX9P" style="text-transform:uppercase"></label>
         <div class="or">No code? Start a new team and invite people later.</div>
         <label>New team or company name<input id="a-team" placeholder="e.g. Dewan Architects"></label>`:""}
       ${authErr?`<div class="err">${esc(authErr)}</div>`:""}
       <button class="btn go" type="submit" id="a-go" style="justify-content:center">${authMode==="in"?"Sign in":"Create account"}</button>
+      ${authMode==="in"?`<button class="linkbtn" type="button" data-act="authmode" data-v="reset" style="align-self:center">Forgot password?</button>`:""}
     </form>
     <p class="hint" style="text-align:center">Each team only ever sees its own projects.</p></div>`;
 }
+let authEmail="", authCode="";
+function renderReset(){
+  document.getElementById("view").innerHTML=`<div class="auth">
+    <h1 style="text-align:center">Set a new password</h1>
+    <form class="panel" id="authform">
+      <div class="hint">Ask a manager on your team for a reset code: Team &amp; settings, then “Reset password” next to your name. The code works once, for one hour.</div>
+      <label>Email<input id="a-email" type="email" autocomplete="username" value="${esc(authEmail)}" required></label>
+      <label>Reset code<input id="a-code" autocomplete="one-time-code" value="${esc(authCode)}" placeholder="e.g. K7M2QX9PWA" style="text-transform:uppercase" required></label>
+      <label>New password (8 characters or more)<input id="a-pass" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>New password again<input id="a-pass2" type="password" autocomplete="new-password" minlength="8" required></label>
+      ${authErr?`<div class="err" role="alert">${esc(authErr)}</div>`:""}
+      <button class="btn go" type="submit" id="a-go" style="justify-content:center">Save and sign in</button>
+      <button class="linkbtn" type="button" data-act="authmode" data-v="in" style="align-self:center">Back to sign in</button>
+    </form></div>`;
+}
 async function doAuth(){
   const v=id=>(document.getElementById(id)||{}).value||"";const btn=document.getElementById("a-go");btn.disabled=true;btn.textContent="One moment…";
+  authEmail=v("a-email");authCode=v("a-code");
   try{
-    const j=authMode==="in"?await api("login",{email:v("a-email"),password:v("a-pass")})
+    if(authMode==="reset"&&v("a-pass")!==v("a-pass2"))throw new Error("The two passwords are not the same");
+    const j=authMode==="reset"?await api("resetPassword",{email:authEmail,code:authCode,newPassword:v("a-pass")})
+      :authMode==="in"?await api("login",{email:v("a-email"),password:v("a-pass")})
       :await api("signup",{name:v("a-name"),email:v("a-email"),password:v("a-pass"),invite:v("a-invite").trim(),teamName:v("a-invite").trim()?"":v("a-team")});
-    TOKEN=j.token;store.set("pulse-token",TOKEN);authErr="";history.replaceState(null,"",location.pathname);await boot();
+    TOKEN=j.token;store.set("pulse-token",TOKEN);authErr="";authCode="";history.replaceState(null,"",location.pathname);await boot();
   }catch(e){authErr=e.message;renderAuth()}
 }
-function signOut(silent){if(TOKEN&&!silent)api("logout").catch(()=>{});TOKEN=null;store.set("pulse-token",null);ME=null;authMode="in";if(!silent)toast("Signed out");renderAuth()}
+function signOut(silent){if(TOKEN&&!silent)api("logout").catch(()=>{});if(!silent||store.get("pulse-token")===TOKEN)store.set("pulse-token",null);TOKEN=null;ME=null;lastReset=null;lastInvite=null;authMode="in";if(!silent)toast("Signed out");renderAuth()}
 
 /* ---------- loading ---------- */
 
@@ -741,7 +761,9 @@ function renderPeople(){
   const m=me(),mgrs=PEOPLE.filter(p=>p.mgr).length,link=lastInvite?`${location.origin}${location.pathname}?invite=${lastInvite.code}`:"";
   const proj=PROJECTS.find(p=>p.id===S.cur);
   const row=p=>`<div class="prow">${av(p.id)}<div class="pinfo"><b>${esc(p.name)}${p.id===ME.id?' <span class="hint">(you)</span>':""}</b><span class="hint">${p.mgr?"Gives out tasks, posts updates, plans deliveries":"Gets tasks, marks them done"}</span></div>
-      ${m.mgr?`<div class="seg"><button data-act="setrole" data-id="${p.id}" data-v="mgr" aria-pressed="${!!p.mgr}">Manager</button><button data-act="setrole" data-id="${p.id}" data-v="team" aria-pressed="${!p.mgr}">Team</button></div>`:`<span class="tag due">${p.mgr?"Manager":"Team"}</span>`}</div>`;
+      ${m.mgr?`<div class="seg"><button data-act="setrole" data-id="${p.id}" data-v="mgr" aria-pressed="${!!p.mgr}">Manager</button><button data-act="setrole" data-id="${p.id}" data-v="team" aria-pressed="${!p.mgr}">Team</button></div>`:`<span class="tag due">${p.mgr?"Manager":"Team"}</span>`}
+      ${m.mgr&&p.id!==ME.id?`<button class="linkbtn" data-act="resetcode" data-id="${p.id}">${CONFIRM==="r"+p.id?"Yes, make a code":"Reset password"}</button>`:""}</div>
+      ${lastReset&&lastReset.id===p.id?`<div class="invite"><code>${esc(lastReset.code)}</code><button class="btn sm" data-act="copyreset">Copy code</button><span class="hint">Send it to ${esc(p.name)} only. They open Project Pulse, tap “Forgot password?” and type it with their email. It works once, for one hour.</span></div>`:""}`;
   return `<h1>${m.mgr?"Team &amp; settings":"Settings"}</h1>
   <p class="sub">${m.mgr?"Rename things, add your company logo for reports, and choose who is a manager.":"Change how your name shows to the team."}</p>
   <div class="layout"><div class="stack">
@@ -762,7 +784,14 @@ function renderPeople(){
       ${lastInvite?`<div class="invite"><code>${lastInvite.code}</code><button class="btn sm" data-act="copylink" data-v="${esc(link)}">Copy link</button></div><span class="hint">Send the link on WhatsApp or email. It works once, for one person, as ${lastInvite.role==="mgr"?"a manager":"a team member"}.</span>`:`<span class="hint">Each code works once. The person opens the link, creates an account and lands in this team.</span>`}
       ${INVITES.length?`<div class="hint">Unused codes: ${INVITES.map(i=>`<code>${esc(i.code)}</code> (${i.role==="mgr"?"manager":"team"})`).join(", ")}</div>`:""}
     </div></div>`:""}
-    <div class="panel"><h2>Your account</h2><div class="hint">${esc(ME.email)}</div><button class="btn quiet" data-act="signout" style="margin-top:8px">Sign out</button></div></aside></div>`;
+    <div class="panel"><h2>Your account</h2><div class="hint">${esc(ME.email)}</div><button class="btn quiet" data-act="signout" style="margin-top:8px">Sign out</button></div>
+    <div class="panel"><h2>Change password</h2><form class="form" id="pwform">
+      <input type="email" autocomplete="username" value="${esc(ME.email)}" hidden>
+      <label>Current password<input id="pw-old" type="password" autocomplete="current-password" required></label>
+      <label>New password<input id="pw-new" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>New password again<input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button class="btn go" type="submit" id="pw-go">Change password</button>
+      <span class="hint">8 characters or more. Your other devices are signed out.</span></form></div></aside></div>`;
 }
 function renderNewProject(){
   return `<h1>${PROJECTS.length?"New project":"Create your first project"}</h1><p class="sub">The same team can run as many projects as you like. Switch between them from the menu at the top.</p>
@@ -814,11 +843,20 @@ async function giveTasks(list){
   const j=await send("createTasks",{projectId:S.cur,tasks:list});
   S.tasks.push(...j.tasks);render();return j;
 }
+async function changePw(){
+  const v=id=>document.getElementById(id).value,b=document.getElementById("pw-go");
+  if(v("pw-new")!==v("pw-new2")){toast("The two new passwords are not the same");return}
+  b.disabled=true;busy(1);
+  try{const j=await api("changePassword",{password:v("pw-old"),newPassword:v("pw-new")});TOKEN=j.token;store.set("pulse-token",TOKEN);busy(-1);document.getElementById("pwform")?.reset();toast("Password changed")}
+  catch(e){busy(-1);toast(e.message)}
+  const g=document.getElementById("pw-go");if(g)g.disabled=false;
+}
+document.addEventListener("submit",e=>{if(e.target.id==="pwform"){e.preventDefault();changePw()}});
 document.addEventListener("submit",e=>{if(e.target.id==="authform"){e.preventDefault();doAuth()}});
 document.addEventListener("click",async e=>{
   const b=e.target.closest("[data-act]");if(!b)return;const a=b.dataset.act,k=b.dataset.id?T(b.dataset.id):null,m=ME?me():null;
   const taskDo=(t,doWhat,extra,logTxt,msg)=>send("taskAction",Object.assign({id:t.id,do:doWhat,logTxt},extra||{}),msg).then(j=>{Object.assign(t,j.task);render()}).catch(()=>{});
-  if(!/^(del|edit$)/.test(a))CONFIRM=null;
+  if(!/^(del|edit$|resetcode$)/.test(a))CONFIRM=null;
   const fmtD=v=>v?new Date(v+"T12:00").toLocaleDateString("en-GB",{day:"numeric",month:"short"}):"no date";
   const confirmOr=key=>{if(CONFIRM!==key){CONFIRM=key;render();return false}CONFIRM=null;return true};
   switch(a){
@@ -858,7 +896,7 @@ document.addEventListener("click",async e=>{
     case"export":{const M=R.data&&repModel();if(!M)return;const f=b.dataset.f,label=b.textContent;b.disabled=true;b.textContent="Preparing…";
       try{await ({pdf:exportPDF,docx:exportDOCX,xlsx:exportXLSX}[f])(M);toast("Report downloaded")}catch(err){console.error(err);toast(err.message||"Could not make the file")}
       b.disabled=false;b.textContent=label;return}
-    case"authmode":authMode=b.dataset.v;authErr="";renderAuth();return;
+    case"authmode":authEmail=(document.getElementById("a-email")||{}).value||authEmail;authMode=b.dataset.v;authErr="";renderAuth();return;
     case"signout":signOut();return;
     case"alerts":{try{const r=await Notification.requestPermission();toast(r==="granted"?"Alerts are on. You will get a pop-up for new tasks":"Alerts are off. You can turn them on from the lock icon next to the address")}catch(e){}break}
     case"retry":document.getElementById("view").innerHTML=`<div class="loading">Loading…</div>`;boot();return;
@@ -909,6 +947,9 @@ document.addEventListener("click",async e=>{
     case"setrole":{const p=P(b.dataset.id),toMgr=b.dataset.v==="mgr";if(!!p.mgr===toMgr)return;
       if(!toMgr&&PEOPLE.filter(x=>x.mgr).length===1){toast("The team needs at least one manager");return}
       p.mgr=toMgr;send("setRole",{teamId:TEAM.id,userId:p.id,role:toMgr?"mgr":"team"},`${p.name} is now ${toMgr?"a manager":"on the team"}`).then(()=>{if(p.id===ME.id){ROLE=toMgr?"mgr":"team";render()}}).catch(()=>{});break}
+    case"resetcode":{const id=b.dataset.id;if(!confirmOr("r"+id))return;b.disabled=true;
+      try{const j=await send("createResetCode",{teamId:TEAM.id,userId:id});lastReset={id,code:j.code}}catch(err){render();return}break}
+    case"copyreset":navigator.clipboard.writeText(lastReset.code).then(()=>toast("Code copied"),()=>toast("Copy it by hand: "+lastReset.code));return;
     case"newrole":newRole=b.dataset.v;break;
     case"invite":{try{const j=await send("createInvite",{teamId:TEAM.id,role:newRole});lastInvite={code:j.code,role:newRole};INVITES.push({code:j.code,role:newRole})}catch(err){return}break}
     case"copylink":navigator.clipboard.writeText(b.dataset.v).then(()=>toast("Link copied. Send it to them"),()=>toast("Copy the code instead: "+lastInvite.code));return;
@@ -994,5 +1035,5 @@ document.addEventListener("keydown",e=>{
   if(id&&id.startsWith("ni-")&&e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.querySelector(`[data-act="additems"][data-ms="${id.slice(3)}"]`).click()}
 });
 /* refresh every minute while nobody is typing */
-setInterval(()=>{const a=document.activeElement;if(TOKEN&&TEAM&&(document.hidden||!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))&&saving===0&&!S.open&&!EDIT&&S.tab!=="history")reload()},60000);
+setInterval(()=>{const a=document.activeElement;if(TOKEN&&TEAM&&(document.hidden||!(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))&&saving===0&&!S.open&&!EDIT&&S.tab!=="history"&&![...document.querySelectorAll("#pwform input[type=password]")].some(x=>x.value))reload()},60000);
 boot();

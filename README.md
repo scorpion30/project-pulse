@@ -14,3 +14,9 @@ Tasks, updates and deliveries for a project team, without the admin.
 ## Accounts
 People create an account with email + password. The first person creates a team and is its manager;
 others join with a one-time invite code (Team & roles > Make an invite code). Each team only sees its own projects.
+
+## Passwords
+- Signed in: Settings > Change password.
+- Forgot it: a manager makes a one-time code (Team & settings > Reset password), and the person uses it on "Forgot password?".
+  Codes last one hour, work once, and die after 5 wrong tries.
+- A manager who is locked out: run `makeResetCodeFromEditor` in the Apps Script editor (see the comment above it).

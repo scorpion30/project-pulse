@@ -15,11 +15,13 @@ const SCHEMA = {
   Updates:    ['id','projectId','by','at','about','text','pinned','seenBy'],
   Milestones: ['id','projectId','name','date','items'],
   Log:        ['at','projectId','who','txt'],
-  FollowUps:  ['id','userId','projectId','text','kind','waitOn','due','status','at','doneAt']
+  FollowUps:  ['id','userId','projectId','text','kind','waitOn','due','status','at','doneAt'],
+  Resets:     ['userId','codeHash','salt','createdBy','createdAt','expiresAt','tries']
 };
 const DATE_FIELDS = {due:1, date:1};
 const COLORS = ['#e0478a','#0f9d8c','#f08a1c','#6b4fd8','#2f6fe0','#c2410c','#0e7490','#be123c','#15803d','#a16207'];
 const SESSION_DAYS = 30;
+const RESET_MINUTES = 60, RESET_TRIES = 5;
 
 /* ---------- setup (run once from the editor) ---------- */
 function setup() {
@@ -96,6 +98,35 @@ function hash_(pw, salt) {
   }
   return h;
 }
+/* cell_ puts ' before text starting with + (base64 can), and the sheet may or may not keep it. A hash never contains '. */
+function sameHash_(stored, h) { return String(stored).replace(/^'/, '') === h; }
+function goodPw_(v) {
+  const pw = String(v || '');
+  if (pw.length < 8) throw new Error('The new password needs at least 8 characters');
+  if (pw.length > 200) throw new Error('The new password is too long');
+  return pw;
+}
+/* New salt, every open session ends, and any unused reset code dies with the old password. */
+function setPassword_(userId, pw) {
+  const u = rows_('Users').find(x => x.id === userId); if (!u) throw new Error('Account not found');
+  u.salt = Utilities.getUuid(); u.passHash = hash_(pw, u.salt); save_('Users', u);
+  rows_('Sessions').filter(x => x.userId === userId && Number(x.expiresAt) > 0).forEach(x => { x.expiresAt = 0; save_('Sessions', x); });
+  dropResets_(userId);
+}
+function dropResets_(userId) { rows_('Resets').filter(r => r.userId === userId).reverse().forEach(r => remove_('Resets', r)); } // bottom up, rows shift
+function newResetCode_(userId, createdBy) {
+  ensureSheet_('Resets'); dropResets_(userId);
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 letters, so 5 random bits each
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8);
+  const code = bytes.slice(0, 10).map(x => chars[x & 31]).join(''), salt = Utilities.getUuid();
+  insert_('Resets', {userId, codeHash: hash_(code, salt), salt, createdBy, createdAt: now_(), expiresAt: now_() + RESET_MINUTES * 6e4, tries: 0});
+  return code;
+}
+/* A manager may reset someone only if they manage every team that person is on. */
+function canReset_(mgrId, userId) {
+  const all = rows_('Members'), theirs = all.filter(m => m.userId === userId);
+  return theirs.length > 0 && theirs.every(t => all.some(m => m.teamId === t.teamId && m.userId === mgrId && m.role === 'mgr'));
+}
 function newSession_(userId) {
   const token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, '');
   insert_('Sessions', {token, userId, createdAt: now_(), expiresAt: now_() + SESSION_DAYS * 864e5});
@@ -164,7 +195,32 @@ const ACTIONS = {
   },
   login(b) {
     const email = clean_(b.email, 120).toLowerCase(), u = rows_('Users').find(x => x.email === email);
-    if (!u || hash_(String(b.password || ''), u.salt) !== u.passHash) { Utilities.sleep(800); throw new Error('Email or password is wrong'); }
+    if (!u || !sameHash_(u.passHash, hash_(String(b.password || ''), u.salt))) { Utilities.sleep(800); throw new Error('Email or password is wrong'); }
+    return {token: newSession_(u.id)};
+  },
+  changePassword(b, user) {
+    if (!sameHash_(user.passHash, hash_(String(b.password || ''), user.salt))) { Utilities.sleep(800); throw new Error('Your current password is wrong'); }
+    const pw = goodPw_(b.newPassword);
+    if (pw === String(b.password)) throw new Error('Pick a password different from the current one');
+    setPassword_(user.id, pw);
+    return {token: newSession_(user.id)};
+  },
+  createResetCode(b, user) {
+    const me = member_(user.id, b.teamId); if (me.role !== 'mgr') throw new Error('Only managers can make reset codes');
+    member_(b.userId, b.teamId);
+    if (b.userId === user.id) throw new Error('Use Change password for your own account');
+    if (!canReset_(user.id, b.userId)) throw new Error('This person is also on a team you do not manage, so you cannot reset their password');
+    return {code: newResetCode_(b.userId, user.id), minutes: RESET_MINUTES};
+  },
+  resetPassword(b) {
+    const pw = goodPw_(b.newPassword), email = clean_(b.email, 120).toLowerCase(), code = String(b.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+    const u = rows_('Users').find(x => x.email === email), r = u && rows_('Resets').find(x => x.userId === u.id);
+    const h = hash_(code, r ? r.salt : 'none'); // same work and same message whether or not the email exists
+    let good = !!r && Number(r.expiresAt) > now_() && Number(r.tries) < RESET_TRIES && sameHash_(r.codeHash, h);
+    if (r && !good) { r.tries = Number(r.tries) + 1; if (r.tries >= RESET_TRIES || Number(r.expiresAt) <= now_()) remove_('Resets', r); else save_('Resets', r); }
+    if (good && r.createdBy !== 'editor' && !canReset_(r.createdBy, u.id)) { remove_('Resets', r); good = false; }
+    if (!good) { Utilities.sleep(800); throw new Error('That email or code is not right, or the code has expired. Ask for a new code'); }
+    setPassword_(u.id, pw);
     return {token: newSession_(u.id)};
   },
   logout(b, user) {
@@ -381,8 +437,8 @@ const ACTIONS = {
     return {log, tasks, updates, milestones, projects: projects.filter(p => ids.includes(p.id)).map(p => ({id: p.id, name: p.name}))};
   }
 };
-const PUBLIC = {signup: 1, login: 1};
-const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1, saveFollowUp:1, deleteFollowUp:1};
+const PUBLIC = {signup: 1, login: 1, resetPassword: 1};
+const WRITES = {signup:1, login:1, logout:1, joinTeam:1, createProject:1, createTasks:1, taskAction:1, postUpdate:1, updateAction:1, saveMilestone:1, setRole:1, createInvite:1, editMe:1, editTeam:1, renameProject:1, editTask:1, deleteTask:1, editUpdate:1, deleteUpdate:1, deleteMilestone:1, saveFollowUp:1, deleteFollowUp:1, changePassword:1, createResetCode:1, resetPassword:1};
 
 /* ---------- web entry points ---------- */
 function doPost(e) {
@@ -394,7 +450,7 @@ function doPost(e) {
     const run = () => { const user = PUBLIC[b.action] ? null : auth_(b.token); return fn(b, user); };
     if (WRITES[b.action]) {
       const lock = LockService.getScriptLock(); lock.waitLock(20000);
-      try { out = Object.assign({ok: true}, run()); } finally { lock.releaseLock(); }
+      try { out = Object.assign({ok: true}, run()); } finally { SpreadsheetApp.flush(); lock.releaseLock(); } // written before the next request reads
     } else out = Object.assign({ok: true}, run());
   } catch (err) {
     out = {ok: false, error: String(err && err.message || err)};
@@ -403,6 +459,17 @@ function doPost(e) {
 }
 function doGet() {
   return ContentService.createTextOutput(JSON.stringify({ok: true, app: 'Project Pulse API'})).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ---------- reset code from the editor, for a manager who is locked out ----------
+ * Not reachable from doPost. In the Apps Script editor: type the email below, choose this function, Run,
+ * read the code in the execution log, then clear the email again. Never commit an email here. */
+const RESET_EMAIL = '';
+function makeResetCodeFromEditor() {
+  const email = RESET_EMAIL.trim().toLowerCase(), u = email && rows_('Users').find(x => x.email === email);
+  if (!u) throw new Error('No account with this email. Set RESET_EMAIL first');
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { console.log('One-time code, valid ' + RESET_MINUTES + ' minutes: ' + newResetCode_(u.id, 'editor')); } finally { SpreadsheetApp.flush(); lock.releaseLock(); }
 }
 
 /* ---------- email alert when someone gets a task ---------- */
