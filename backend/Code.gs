@@ -212,7 +212,7 @@ const ACTIONS = {
     if (!canReset_(user.id, b.userId)) throw new Error('This person is also on a team you do not manage, so you cannot reset their password');
     return {code: newResetCode_(b.userId, user.id), minutes: RESET_MINUTES};
   },
-  /* Forgot password: mail a code to the address on the account. Same answer whether or not the account exists. */
+  /* Forgot password: mail a code to the address on the account. Says so when there is no account (sign up shows that too). */
   requestReset(b) {
     const email = clean_(b.email, 120).toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Type your email first');
@@ -222,10 +222,9 @@ const ACTIONS = {
     if (MailApp.getRemainingDailyQuota() < 1) throw new Error('No more emails can go out today. Ask a manager on your team for a code');
     cache.put(key, String(sent + 1), 3600);
     const u = rows_('Users').find(x => x.email === email);
-    if (u) {
-      try { mailResetCode_(u.email, newResetCode_(u.id, 'email')); }
-      catch (e) { dropResets_(u.id); console.log('reset mail failed: ' + e); throw new Error('The email could not be sent. Ask a manager on your team for a code'); }
-    }
+    if (!u) throw new Error('No account with this email. Try the one you used to create your account');
+    try { mailResetCode_(u.email, newResetCode_(u.id, 'email')); }
+    catch (e) { dropResets_(u.id); console.log('reset mail failed: ' + e); throw new Error('The email could not be sent. Ask a manager on your team for a code'); }
     return {minutes: RESET_MINUTES};
   },
   resetPassword(b) {

@@ -157,7 +157,7 @@ function renderAuth(){
     </form>
     <p class="hint" style="text-align:center">Each team only ever sees its own projects.</p></div>`;
 }
-let authEmail="", authCode="", codeSent="";
+let authEmail="", authCode="", codeSent="", mailErr="";
 function renderReset(){
   document.getElementById("view").innerHTML=`<div class="auth">
     <h1 style="text-align:center">Set a new password</h1>
@@ -165,7 +165,8 @@ function renderReset(){
       <div class="hint">Type your email and we send you a code. It works once, for one hour.</div>
       <label>Email<input id="a-email" type="email" autocomplete="username" value="${esc(authEmail)}" required></label>
       <button class="btn" type="button" data-act="mailcode" style="justify-content:center">${codeSent?"Send another code":"Email me a code"}</button>
-      ${codeSent?`<div class="hint" role="status">If ${esc(codeSent)} has an account, a code is on its way. Look in Spam too. No email? Ask a manager on your team: Team &amp; settings, then “Reset password” next to your name.</div>`:""}
+      ${mailErr?`<div class="err" role="alert">${esc(mailErr)}</div>`:""}
+      ${codeSent?`<div class="hint" role="status">We sent a code to ${esc(codeSent)}. Look in Spam too. No email? Ask a manager on your team: Team &amp; settings, then “Reset password” next to your name.</div>`:""}
       <label>Reset code<input id="a-code" autocomplete="one-time-code" value="${esc(authCode)}" placeholder="e.g. K7M2QX9PWA" style="text-transform:uppercase" required></label>
       <label>New password (8 characters or more)<input id="a-pass" type="password" autocomplete="new-password" minlength="8" required></label>
       <label>New password again<input id="a-pass2" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -898,10 +899,10 @@ document.addEventListener("click",async e=>{
     case"export":{const M=R.data&&repModel();if(!M)return;const f=b.dataset.f,label=b.textContent;b.disabled=true;b.textContent="Preparing…";
       try{await ({pdf:exportPDF,docx:exportDOCX,xlsx:exportXLSX}[f])(M);toast("Report downloaded")}catch(err){console.error(err);toast(err.message||"Could not make the file")}
       b.disabled=false;b.textContent=label;return}
-    case"authmode":authEmail=(document.getElementById("a-email")||{}).value||authEmail;authMode=b.dataset.v;authErr="";renderAuth();return;
+    case"authmode":authEmail=(document.getElementById("a-email")||{}).value||authEmail;authMode=b.dataset.v;authErr=mailErr=codeSent="";renderAuth();return;
     case"mailcode":{const el=document.getElementById("a-email");if(!el.reportValidity())return;authEmail=el.value.trim();authCode="";b.disabled=true;b.textContent="Sending…";
-      try{await api("requestReset",{email:authEmail});codeSent=authEmail;authErr=""}catch(err){authErr=err.message}
-      if(authMode==="reset"&&!TOKEN){renderAuth();if(!authErr)document.getElementById("a-code")?.focus()}return}
+      try{await api("requestReset",{email:authEmail});codeSent=authEmail;mailErr=""}catch(err){mailErr=err.message;codeSent=""}authErr="";
+      if(authMode==="reset"&&!TOKEN){renderAuth();document.getElementById(mailErr?"a-email":"a-code")?.focus()}return}
     case"signout":signOut();return;
     case"alerts":{try{const r=await Notification.requestPermission();toast(r==="granted"?"Alerts are on. You will get a pop-up for new tasks":"Alerts are off. You can turn them on from the lock icon next to the address")}catch(e){}break}
     case"retry":document.getElementById("view").innerHTML=`<div class="loading">Loading…</div>`;boot();return;
